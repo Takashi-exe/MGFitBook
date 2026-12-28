@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router';
 import App from './App';
 import { seedFields } from './db/seedFields';
 import { initTheme } from './lib/theme';
+import { usePwaRegistration } from './lib/pwaRegister';
 import { errorMessage } from './lib/errors';
 import './styles/index.css';
 
@@ -35,7 +36,7 @@ async function start() {
     root.render(
       <StrictMode>
         <BrowserRouter>
-          <App />
+          <AppWithPwa />
         </BrowserRouter>
       </StrictMode>,
     );
@@ -45,6 +46,12 @@ async function start() {
       <StartupError message={errorMessage(error, 'The local database could not be opened.')} />,
     );
   }
+}
+
+/** Registers the service worker once the app has rendered. */
+function AppWithPwa() {
+  usePwaRegistration();
+  return <App />;
 }
 
 void start();

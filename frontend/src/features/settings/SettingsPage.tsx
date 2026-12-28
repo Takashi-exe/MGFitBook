@@ -21,6 +21,11 @@ const THEME_OPTIONS = [
 
 const SETTINGS_LINKS = [
   {
+    to: '/settings/install',
+    title: 'Install on your phone',
+    description: 'Add to Home Screen and offline use',
+  },
+  {
     to: '/settings/fields',
     title: 'Measurement fields',
     description: 'Add, rename, reorder or delete fields',
