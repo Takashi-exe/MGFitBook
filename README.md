@@ -4,11 +4,12 @@ Customer measurement app for **Mode Glamour**, a fashion design business in Nige
 Built mobile-first for an iPhone used while holding a measuring tape, and designed to
 work offline.
 
-**Current state: Phase 1 complete (local only).** Phase 2 (installable PWA) and
-Phase 3 (Django backend + sync) are not built yet.
+**Current state: Phases 1 and 2 complete.** The app is a local-first installable
+PWA with a full offline app shell. Phase 3 (Django backend + sync) is not built yet.
 
-## What works in Phase 1
+## What works
 
+**Phase 1 — local data**
 - Customer list with search by name or phone; add, edit and delete (soft delete)
 - Duplicate-phone warning when adding or editing a customer (warns, still allows saving)
 - Customer page with latest measurements, full immutable history and notes
@@ -18,6 +19,15 @@ Phase 3 (Django backend + sync) are not built yet.
 - JSON backup export, plus import with Merge (newest `updated_at` wins) or Replace
 - Light / Dark / System theme switcher, remembered on the device, applied before first paint
 - Everything is stored in IndexedDB on the device through Dexie; no network calls yet
+
+**Phase 2 — installable offline PWA**
+- Web app manifest and icons (192, 512 and maskable) so the app installs like a native app
+- iOS home screen meta tags and an Apple touch icon for "Add to Home Screen"
+- Service worker precaches the whole app shell; every screen opens and saves data fully offline
+- `navigator.storage.persist()` requested on startup to protect IndexedDB from cleanup
+- Settings → **Install on your phone** with short iPhone (Safari) and Android (Chrome)
+  instructions plus a storage-protection status line
+- Downloaded updates activate automatically at a safe moment (never while typing)
 
 ## Quick start
 
@@ -40,18 +50,39 @@ Open <http://localhost:5173>.
 | `npm run build` | Typecheck, then build the production app into `frontend/dist/` |
 | `npm run preview` | Serve the production build locally |
 
-### Trying it on an iPhone (Phase 1)
+### Testing the PWA on an iPhone
 
-Phase 1 is not installable yet — that is Phase 2. To use it in Safari during development:
+The service worker needs a **secure context**: HTTPS, or `localhost` on the same machine.
+A plain `http://<LAN-IP>:5173` dev address on the phone will load the app online but the
+service worker cannot register, so nothing is cached for offline use.
 
-1. Put the iPhone and computer on the same Wi-Fi.
-2. Run `cd frontend && npm run dev -- --host`.
-3. Open `http://<your-computer-LAN-IP>:5173` in Safari on the iPhone.
+Options, easiest first:
 
-The dev server is plain HTTP, not HTTPS. Over a LAN address Safari does not expose
-`crypto.randomUUID()`, so the app falls back to building UUIDs from
-`crypto.getRandomValues()`. Adding to the Home Screen in Phase 1 only creates a
-bookmark; full offline launch arrives with the service worker in Phase 2.
+1. **HTTPS tunnel (recommended):** run `cd frontend && npm run build && npm run preview -- --host`
+   and expose it with a tunnel such as `npx localtunnel --port 4173` or `cloudflared tunnel --url http://localhost:4173`.
+   Open the HTTPS URL in Safari on the iPhone.
+2. **Deploy the `frontend/dist` folder** to any static HTTPS host (Netlify, Cloudflare
+   Pages, Vercel, GitHub Pages with a base path). Because the app uses browser-history
+   routes, the host must serve `index.html` for unknown paths (a "SPA fallback").
+3. **For layout-only testing over LAN HTTP:** `npm run dev -- --host` on
+   `http://<LAN-IP>:5173` still works for everything except offline caching and install.
+   `crypto.randomUUID()` is also missing in that context, so the app falls back to
+   `crypto.getRandomValues()`.
+
+Once the HTTPS build has loaded fully **once** while online, turn on Airplane Mode,
+reopen the app from the home screen and check that customers and measurements still open
+and save.
+
+### iPhone: Add to Home Screen
+
+1. Open the app in **Safari** (not Chrome — only Safari can add to the home screen on iPhone).
+2. Tap the **Share** button (square with an up arrow; on newer iOS it may be in the bottom
+   toolbar or behind ••• in the address bar).
+3. Scroll down and tap **Add to Home Screen**.
+4. Tap **Add** in the top-right corner.
+
+The same steps are shown in the app under **Settings → Install on your phone**, together
+with a line saying whether this browser reports your data as persistent.
 
 ## Folder structure
 
@@ -60,13 +91,19 @@ MGFitBook/
 ├── README.md
 ├── .gitignore
 └── frontend/
-    ├── index.html                  # viewport-fit=cover + pre-paint theme script
+    ├── index.html                  # viewport-fit=cover, iOS meta tags, pre-paint theme script
     ├── package.json
-    ├── vite.config.ts              # Vite + React + Tailwind; Vitest config
-    ├── public/favicon.svg
+    ├── vite.config.ts              # Vite + React + Tailwind + VitePWA manifest & workbox; Vitest
+    ├── public/
+    │   ├── favicon.svg
+    │   ├── apple-touch-icon.png    # 180×180, iOS home screen
+    │   ├── pwa-192x192.png
+    │   ├── pwa-512x512.png
+    │   └── pwa-maskable-512x512.png
     └── src/
-        ├── main.tsx                # apply theme, seed fixed fields, mount app
+        ├── main.tsx                # apply theme, seed fields, mount app + PWA registration
         ├── App.tsx                 # routes
+        ├── vite-env.d.ts           # vite-plugin-pwa client types
         ├── styles/
         │   ├── theme.css           # ALL theme colour tokens (light + dark)
         │   └── index.css           # Tailwind import, token mapping, base styles
@@ -86,6 +123,9 @@ MGFitBook/
         │   ├── numbers.ts          # strict positive-decimal parsing
         │   ├── time.ts             # timestamps, dates, taken_at helpers
         │   ├── theme.ts            # theme store, persistence, system listener
+        │   ├── pwa.ts              # storage persistence + "is user busy" update guard
+        │   ├── pwaRegister.ts      # service worker registration (uses virtual:pwa-register)
+        │   ├── install.ts          # platform detection for install instructions
         │   ├── files.ts            # file download helper
         │   ├── errors.ts, cx.ts    # small helpers
         │   └── *.test.ts           # helper tests
@@ -96,6 +136,7 @@ MGFitBook/
         │   ├── measurements/       # MeasurementFormPage
         │   ├── fields/             # FieldsPage
         │   ├── settings/           # SettingsPage (theme switcher + links)
+        │   ├── install/            # InstallPage (Add to Home Screen help + storage status)
         │   ├── backup/             # BackupPage
         │   └── NotFoundPage.tsx
         └── test/                   # fake-indexeddb setup, DB reset, factories
@@ -258,6 +299,63 @@ used as text on a light background; it is only a button background with `#241B2F
 - The switcher is on **Settings**. If `localStorage` is blocked, the choice still applies
   for the session.
 
+## How the PWA works
+
+- **Manifest** is generated by `vite-plugin-pwa` from `vite.config.ts`
+  (`registerType: 'prompt'`, `injectRegister: null`). Name, short name, standalone
+  display, portrait orientation, theme/background colour `#ffffff` and three icons:
+  `pwa-192x192.png` (`any`), `pwa-512x512.png` (`any`), `pwa-maskable-512x512.png`
+  (`maskable`, glyph kept inside the safe zone). Icons are generated from the same
+  letter-M mark as `favicon.svg`; regenerate PNGs with `rsvg-convert` if the brand mark
+  changes.
+- **Service worker** (`dist/sw.js`, Workbox `generateSW`) precaches everything matched by
+  `**/*.{html,js,css,svg,png,webmanifest}` (the app shell, CSS, JS, icons and manifest) and
+  uses `navigateFallback: '/index.html'` with `/api/` excluded, so any in-app URL opens
+  from cache when offline. `cleanupOutdatedCaches` and `clientsClaim` are on.
+  `skipWaiting` is deliberately **not** set: a newly downloaded worker waits until the app
+  asks it to activate (see Updates below). There is no runtime caching yet — nothing in
+  Phase 2 talks to the network.
+- **Registration** happens once after React mounts (`src/lib/pwaRegister.ts` calling
+  `registerSW({ immediate: true })` from `virtual:pwa-register`; types come from
+  `vite-plugin-pwa/client` in `src/vite-env.d.ts`). The virtual module only exists in Vite
+  builds/dev, so the pure helpers (`pwa.ts`, `install.ts`) are kept separate and unit-tested.
+- **Updates:** in prompt mode a new worker installs and waits. `onNeedRefresh` fires, and
+  the app calls `updateServiceWorker(true)` once no dialog is open and no input, textarea or
+  select is focused (`isBusyForUpdate`) — first attempt 4 s after the callback, then every
+  1.5 s while busy. The worker activates and the page reloads only at that quiet moment, so
+  an update never wipes text being typed in the measurement form (the draft is saved to
+  IndexedDB anyway). The next launch — even offline — is on the new version. Tests
+  verified the waiting state and activation path; the visual reload on a physical iPhone
+  is still worth a quick check.
+- **Storage persistence:** `navigator.storage.persist()` is requested once at startup and
+  the result of `navigator.storage.persisted()` is shown on the Install page. iOS Safari
+  does not expose the Storage API the same way; installed home-screen apps are treated as
+  persistent by the operating system. Both calls are wrapped in try/catch — failures never
+  block the app.
+- **iOS meta tags** in `index.html`: `viewport-fit=cover`, `mobile-web-app-capable`,
+  `apple-mobile-web-app-capable`, `apple-mobile-web-app-title` ("MG Fit Book"),
+  `apple-mobile-web-app-status-bar-style` (`default`, so the status bar follows the light
+  page background), `<link rel="apple-touch-icon" href="/apple-touch-icon.png">` (180×180,
+  full-bleed so iOS applies its own mask) and `<meta name="theme-color">`. `theme.ts` still
+  updates `theme-color` from `--mg-bg` at runtime, so the browser bar matches the chosen
+  light/dark theme.
+- **Install help:** `Settings → Install on your phone` (`features/install/InstallPage.tsx`)
+  shows iPhone (Safari) steps — Share → Add to Home Screen → Add — or Android (Chrome)
+  steps depending on the user agent (`lib/install.ts`), offers the Chromium install prompt
+  when the browser provides it, and reports the storage-protection status. When already
+  launched from the home screen (`display-mode: standalone` or iOS `navigator.standalone`)
+  it says so instead.
+- **Dependency note:** `vite-plugin-pwa` 1.3.0 pulls `workbox-build` 7.4.1, whose
+  transitive `glob`/`minimatch` versions had moderate npm audit advisories. `package.json`
+  pins patched majors via `overrides` (`glob ^15.0.17`, `minimatch ^11.0.28`);
+  `npm audit` is clean. Check the override again when upgrading the plugin.
+- **Verification:** the production build was tested in headless Chromium at 375×812 with an
+  iPhone user agent: manifest and icons fetched, service worker activated, all precache
+  entries present, data created online, then the network set to offline — full reload on
+  the customer page, in-app navigation to routes never visited online, hard reload on a
+  deep route, back navigation, saving measurements and draft restore all worked, with no
+  console errors. Not yet exercised on a physical iPhone or Safari.
+
 ## Notes for React / TypeScript / Dexie newcomers
 
 - **Components and hooks.** Each screen is a function that returns JSX. `useState` holds
@@ -281,16 +379,44 @@ used as text on a light background; it is only a button background with `#241B2F
   `env(safe-area-inset-*)` padding for the notch and home indicator; the sticky header
   and bottom action bars use them.
 - **Routing.** `react-router` renders each screen on its own URL (browser back/forward
-  work). `ScrollToTop` resets scroll on navigation. If the built app is hosted on a plain
-  static host, configure a fallback of unknown paths to `index.html` (Phase 2's service
-  worker will also handle navigations offline).
+  work). `ScrollToTop` resets scroll on navigation. When deploying to a static host,
+  configure a fallback of unknown paths to `index.html`; offline, the service worker's
+  `navigateFallback` already does the same.
 - **Native dialog.** `ConfirmDialog` uses the browser's `<dialog>` element for focus
   trapping, backdrop and Escape handling instead of a custom modal.
 - **Testing.** Vitest runs in Node against `fake-indexeddb`, so the real Dexie code is
   exercised without a browser. Tests cover the fixed seed fields, customer/field/measurement
   repositories, drafts, pre-fill rules, backup validation, merge/replace, phone/search,
-  number parsing, dates and theme resolution. UI behaviour was additionally verified in
-  headless Chromium at 375 px wide in light and dark themes.
+  number parsing, dates, theme resolution and install-platform detection. UI and offline
+  behaviour were additionally verified in headless Chromium at 375 px wide in light and
+  dark themes.
+
+## Manual test checklist (Phase 2)
+
+Run these against the **production build** (`npm run build && npm run preview`) over
+HTTPS or localhost — the dev server does not register a service worker.
+
+1. **Install on desktop/Android:** open the preview URL in Chrome. The address bar shows
+   an install icon / "Install" option; Settings → Install on your phone explains the
+   browser prompt.
+2. **First load caches the app:** open DevTools → Application → Service Workers (activated
+   and controlling) and Cache Storage (`workbox-precache-…` contains `index.html`, the CSS/JS
+   bundles, `manifest.webmanifest` and the icons).
+3. **Offline launch:** add a customer and a measurement set, then DevTools → Network →
+   Offline (or Airplane Mode on a phone). Reload — the customer page loads from cache with
+   its measurements. Navigate to Settings → Install, hard-reload on `/settings/backup`,
+   press Back — all still work. Add another set or edit a draft offline — it saves and
+   survives a reload.
+4. **iPhone install:** open the HTTPS URL in Safari → Share → Add to Home Screen → Add.
+   The lilac M icon appears on the home screen and the app opens without browser bars,
+   using the `default` status-bar style. It shows the "installed" notice on the Install page.
+5. **Theme:** while installed, switch Dark in Settings; the browser/status bar colour
+   follows (`#16121c` in dark, `#ffffff` in light).
+6. **Update flow (optional):** change any visible text, rebuild (`npm run build`), refresh
+   online while the tab is open; after the update check the new text appears once you are
+   not typing in an input.
+
+The Phase 1 checklist below still applies unchanged.
 
 ## Manual test checklist (Phase 1)
 
@@ -319,7 +445,5 @@ used as text on a light background; it is only a button background with `#241B2F
 
 ## Not built yet
 
-Phase 2 (PWA install, offline app shell, icons, iOS home-screen meta tags, storage
-persistence, Add-to-Home-Screen help) and Phase 3 (Django API, login, outbox, push/pull
-sync, sync status). Staff accounts, orders, payments, photos and customer-facing pages
-are out of scope for now.
+Phase 3 (Django API, login, outbox, push/pull sync, sync status). Staff accounts, orders,
+payments, photos and customer-facing pages are out of scope for now.
