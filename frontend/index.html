@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta
+      name="description"
+      content="MG Fit Book — offline customer measurements for Mode Glamour."
+    />
+    <title>MG Fit Book</title>
+    <script>
+      /*
+       * Apply the saved theme before the first paint so there is no flash.
+       * The preference is one of light | dark | system (default system).
+       * Colours themselves live only in src/styles/theme.css; the module
+       * entry point (src/lib/theme.ts) updates theme-color from those tokens.
+       */
+      (function () {
+        var preference = 'system';
+        try {
+          preference = localStorage.getItem('mgfb.theme') || 'system';
+        } catch (error) {
+          // Storage unavailable: fall back to the system setting.
+        }
+        var prefersDark =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved =
+          preference === 'dark' || (preference !== 'light' && prefersDark)
+            ? 'dark'
+            : 'light';
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.style.colorScheme = resolved;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

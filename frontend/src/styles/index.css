@@ -1,0 +1,82 @@
+@import 'tailwindcss';
+@import './theme.css';
+
+/*
+ * Expose the tokens from theme.css as Tailwind colour utilities.
+ * `inline` makes utilities like bg-bg resolve to var(--mg-bg) at runtime,
+ * so switching html[data-theme] re-colours the app without rebuilding CSS.
+ */
+@theme inline {
+  --color-bg: var(--mg-bg);
+  --color-surface: var(--mg-surface);
+  --color-primary: var(--mg-primary);
+  --color-on-primary: var(--mg-on-primary);
+  --color-accent: var(--mg-accent);
+  --color-text: var(--mg-text);
+  --color-muted: var(--mg-muted);
+  --color-border: var(--mg-border);
+  --color-danger: var(--mg-danger);
+  --color-on-danger: var(--mg-on-danger);
+}
+
+@layer base {
+  html {
+    background-color: var(--mg-bg);
+    color: var(--mg-text);
+    font-family: var(--mg-font-sans);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-width: 320px;
+    min-height: 100dvh;
+    background-color: var(--mg-bg);
+    color: var(--mg-text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--mg-accent);
+    outline-offset: 2px;
+  }
+
+  summary {
+    list-style: none;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+/* iPhone notch / home-indicator spacing. */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Sticky bottom action bar: 12px gap above the home indicator. */
+@utility pb-safe-bar {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+}
+
+/* Pages without a bottom bar: room to scroll clear of the home indicator. */
+@utility pb-safe-content {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 2rem);
+}
