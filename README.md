@@ -90,6 +90,20 @@ python manage.py create_designer --username designer   # prompts for a password
 python manage.py runserver 127.0.0.1:8000
 ```
 
+**If `migrate` says `connection to server at "127.0.0.1", port 5432 failed: Connection
+refused`**, the Postgres server is not running (or not installed). Check and start it:
+
+```bash
+pg_isready                          # "accepting connections" means it is up
+sudo systemctl enable --now postgresql
+sudo -u postgres psql -c "SELECT version();"
+```
+
+If that says `command not found`, install Postgres first (Arch/Omarchy:
+`sudo pacman -S postgresql`, then `sudo -u postgres initdb -D /var/lib/postgres/data`
+and `sudo systemctl enable --now postgresql`; Debian/Ubuntu: `sudo apt install postgresql`).
+Then create the user and database exactly as shown above and re-run `migrate`.
+
 - `create_designer` creates the single account and seeds the 27 fixed fields for it.
   Use `--superuser` if you also want to sign in to `/admin/`.
 - `python manage.py seed_fields` re-adds missing seed fields without touching renamed or
