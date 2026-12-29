@@ -45,6 +45,8 @@ with a full offline app shell, plus a Django/DRF/Postgres backend and offline-fi
 
 ## Quick start
 
+### Frontend
+
 Requirements: **Node 22.22+** (Vite 8 requirement) and npm. Tested with Node 26.
 
 ```bash
@@ -63,6 +65,51 @@ Open <http://localhost:5173>.
 | `npm run typecheck` | TypeScript check only |
 | `npm run build` | Typecheck, then build the production app into `frontend/dist/` |
 | `npm run preview` | Serve the production build locally |
+
+### Backend (Phase 3 sync)
+
+Requirements: **Python 3.12+** and **PostgreSQL** (tested with Python 3.15 and Django 5.2).
+Create a Postgres database and user first, for example:
+
+```bash
+sudo -u postgres psql -c "CREATE USER mgfitbook WITH PASSWORD 'mgfitbook';"
+sudo -u postgres psql -c "CREATE DATABASE mgfitbook OWNER mgfitbook;"
+```
+
+Then:
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # edit POSTGRES_* and DJANGO_SECRET_KEY
+python manage.py migrate
+python manage.py create_designer --username designer   # prompts for a password
+python manage.py runserver 127.0.0.1:8000
+```
+
+- `create_designer` creates the single account and seeds the 27 fixed fields for it.
+  Use `--superuser` if you also want to sign in to `/admin/`.
+- `python manage.py seed_fields` re-adds missing seed fields without touching renamed or
+  deleted ones.
+- Backend tests: `python manage.py test sync`. Without Postgres available, add
+  `TEST_DATABASE_SQLITE=1` in front of the command to run the same suite on SQLite.
+- The Vite dev and preview servers proxy `/api` to `http://127.0.0.1:8000` (see
+  `vite.config.ts`), so run both and open the frontend as usual. When the frontend is
+  hosted separately, set `VITE_API_BASE_URL` (see `frontend/.env.example`) and list the
+  frontend origin in `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS` in `backend/.env`.
+
+API endpoints (all under `/api/`):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `health/` | Liveness check, no auth |
+| `POST` | `auth/login/` | `{username, password}` → `{token, username}` |
+| `POST` | `auth/logout/` | Revoke the token |
+| `GET` | `auth/me/` | Current username |
+| `POST` | `sync/push/` | `{fields, customers, measurement_sets}` → per-record `created`/`updated`/`ignored` |
+| `GET` | `sync/pull/?since=&since_id=&limit=` | Changes ordered by `(server_updated_at, id)` with `next_cursor` and `has_more` |
 
 ### Testing the PWA on an iPhone
 
@@ -98,6 +145,53 @@ and save.
 The same steps are shown in the app under **Settings → Install on your phone**, together
 with a line saying whether this browser reports your data as persistent.
 
+### How sync works (Phase 3)
+
+The UI still reads and writes only IndexedDB. Sync runs beside it and never blocks a save.
+
+1. **Outbox.** Every local create/update/soft-delete writes one outbox row
+   (`entity:record_id`) in the same Dexie transaction as the record itself. One row per
+   record means `outbox.count()` is exactly the pending-change count, and the latest
+   version is always what gets sent. Seed inserts and pulled records are never queued.
+2. **Push.** `POST /api/sync/push/` sends fields → customers → measurement sets. The server
+   upserts by client UUID in one transaction; if the incoming `updated_at` is strictly
+   newer it replaces the stored row and bumps `server_updated_at`, otherwise it answers
+   `ignored`. Replaying the same push is a no-op, and the outbox row is only removed when
+   no newer local edit arrived while the request was in flight.
+3. **Pull.** `GET /api/sync/pull/?since=&since_id=&limit=` returns records ordered by
+   `(server_updated_at, id)` with a keyset cursor, so a client resumes without gaps or
+   repeats. Pulled changes are merged with newest `updated_at` winning (local wins ties)
+   and are **not** put back in the outbox. The cursor is stored in `sync_meta`.
+4. **First sign-in.** If the phone already had data, the first sync queues everything once
+   and uploads it; ids are client UUIDs so it is uploaded without duplicating anything and
+   is safe to repeat if the app is closed mid-way.
+5. **When it runs.** App open, return to foreground (`visibilitychange`), reconnect
+   (`online` event) and the **Sync now** button. iPhone has no Background Sync, so those
+   are the hooks; overlapping triggers share one in-flight sync.
+6. **Auth.** `manage.py create_designer` makes the single account; signing in stores the
+   DRF token in IndexedDB, so the app stays signed in offline. A 401 marks the session
+   expired and asks you to sign in again; local data is untouched. Signing out removes
+   only the token.
+
+If both devices edit the same record, the later `updated_at` wins; the loser sees the
+winner's version after the next pull. Soft deletes are ordinary updates (a `deleted_at`
+timestamp), so they sync the same way. Drafts are local-only and never synced.
+
+### Sync notes and limits
+
+- Fields are seeded on each device and on the server with the same fixed UUIDs and the
+  same timestamp (`2026-01-01T00:00:00.000Z`), so untouched seed fields agree everywhere.
+  If you change a seed field's name or position on one device, that edit wins after sync;
+  deleting a field is a soft delete that syncs to the other device too.
+- A measurement set references its customer by UUID. If a set reached the server before
+  its customer, the push is rejected with a clear message; the client sends customers
+  first, and a later sync retries.
+- Tokens are long-lived and sent over `Authorization: Token …`; use HTTPS in production
+  (the PWA already requires HTTPS for the service worker). Rotate the token by signing
+  in again after deleting it in the admin.
+- Pull pages are capped at 200 records per call (500 max) and the client loops until
+  `has_more` is false.
+
 ## Folder structure
 
 ```text
@@ -122,20 +216,30 @@ MGFitBook/
         │   ├── theme.css           # ALL theme colour tokens (light + dark)
         │   └── index.css           # Tailwind import, token mapping, base styles
         ├── db/
-        │   ├── db.ts               # Dexie database and schema versioning
+        │   ├── db.ts               # Dexie schema v1 + v2 (outbox, sync_meta)
         │   ├── types.ts            # Customer, MeasurementField, MeasurementSet, Draft
         │   ├── seedFields.ts       # fixed-UUID seed fields + idempotent seeding
         │   ├── customers.ts        # repo functions for customers
         │   ├── fields.ts           # repo functions for fields
         │   ├── measurementSets.ts  # repo functions + prefill/draft helpers
         │   ├── drafts.ts           # measurement draft storage
+        │   ├── outbox.ts           # pending-change queue (one row per record)
+        │   ├── syncMeta.ts         # token, cursor, last_synced_at, ... in IndexedDB
+        │   ├── merge.ts            # newest-updated_at-wins helper shared with sync
         │   └── backup.ts           # backup format, validation, export, merge/replace
+        ├── sync/                   # Phase 3 sync engine (never touches the UI directly)
+        │   ├── api.ts              # fetch wrapper, ApiError, API base URL
+        │   ├── auth.ts             # sign in/out, token storage
+        │   ├── engine.ts           # initial upload, push outbox, pull pages, apply
+        │   ├── status.ts           # useSyncStatus hook
+        │   ├── stores.ts           # reactive online / syncing booleans
+        │   └── triggers.ts         # app open, foreground, reconnect triggers
         ├── lib/
         │   ├── ids.ts              # UUID v4 with non-secure-context fallback
         │   ├── phone.ts            # phone digit normalisation
         │   ├── customerSearch.ts   # search + duplicate-phone matching
         │   ├── numbers.ts          # strict positive-decimal parsing
-        │   ├── time.ts             # timestamps, dates, taken_at helpers
+        │   ├── time.ts             # timestamps, dates, relative-time helpers
         │   ├── theme.ts            # theme store, persistence, system listener
         │   ├── pwa.ts              # storage persistence + "is user busy" update guard
         │   ├── pwaRegister.ts      # service worker registration (uses virtual:pwa-register)
@@ -150,26 +254,37 @@ MGFitBook/
         │   ├── measurements/       # MeasurementFormPage
         │   ├── fields/             # FieldsPage
         │   ├── settings/           # SettingsPage (theme switcher + links)
+        │   ├── sync/               # SyncPage (sign in/out, status, Sync now)
         │   ├── install/            # InstallPage (Add to Home Screen help + storage status)
         │   ├── backup/             # BackupPage
         │   └── NotFoundPage.tsx
         └── test/                   # fake-indexeddb setup, DB reset, factories
-```
 
-`backend/` will be added in Phase 3.
+backend/                            # Phase 3 sync server
+├── manage.py, requirements.txt, .env.example
+├── config/                         # settings (from env), urls, wsgi/asgi
+└── sync/
+    ├── models.py                   # SyncRecord base + Customer, MeasurementField, MeasurementSet
+    ├── serializers.py              # validation for push/pull
+    ├── views_auth.py               # login / logout / me / health
+    ├── views_sync.py               # push upserts, pull cursor stream
+    ├── seed.py                     # the same 27 fixed field UUIDs
+    ├── management/commands/        # create_designer, seed_fields
+    └── tests/                      # auth, push, pull, commands
+```
 
 ## How the data layer works
 
 The screens **never read or write IndexedDB directly**. They call small functions in
 `src/db/`, and reads use `useLiveQuery` (from `dexie-react-hooks`) so a screen updates by
-itself when its table changes. In Phase 3 the same write functions are where outbox
-entries will be added, without rewriting the screens.
+itself when its table changes. Those same write functions add outbox rows, so sync needed
+no changes in any screen.
 
 ### Records and tables
 
 All domain records have `id` (UUID made on the device), `created_at`, `updated_at` and
 `deleted_at` (timestamp while soft-deleted, `null` while live). Timestamps are ISO
-strings in UTC; `owner` and `server_updated_at` are added on the server in Phase 3.
+strings in UTC; on the server they also have `owner` and `server_updated_at`.
 
 | Dexie table | Key / indexes | Contents |
 | --- | --- | --- |
@@ -177,17 +292,22 @@ strings in UTC; `owner` and `server_updated_at` are added on the server in Phase
 | `fields` | `id`, `gender`, `[gender+position]`, `updated_at` | `name, gender, position` |
 | `measurement_sets` | `id`, `customer_id`, `taken_at`, `updated_at` | `customer_id, taken_at, unit (in/cm), values {field_id: number}, notes` |
 | `measurement_drafts` | `customer_id` | unsaved form state; **not** a synced record |
+| `outbox` | `id` (`entity:record_id`), `entity`, `record_id`, `updated_at` | pending changes waiting for push |
+| `sync_meta` | `key` | `token`, `username`, `cursor`, `last_synced_at`, `last_error`, `initial_upload_done`, `needs_sign_in` |
 
-Schema versioning lives in `db.ts`. When Phase 3 needs a new table or index, add
-`this.version(2).stores({...})` — never edit version 1, or existing phones cannot upgrade.
+Schema versioning lives in `db.ts`: version 1 is the Phase 1 schema and version 2 adds
+`outbox` and `sync_meta` (with an upgrade step that normalises untouched seed-field
+timestamps). Add `this.version(3)` for future changes — never edit an old version, or
+existing phones cannot upgrade.
 
 ### Seeding and fixed IDs
 
 `seedFields.ts` hard-codes the 27 seed fields with fixed UUIDs (UUID v5 of
 `field/<gender>/<slug>`). Seeding runs on every launch and only inserts IDs that are
 missing. A seed field that was renamed stays renamed; one that was soft-deleted is not
-brought back. The Phase 3 Django seed/fixture must copy these exact IDs, because
-measurement sets refer to fields by ID.
+brought back. `backend/sync/seed.py` holds the same 27 entries for the server, and both
+sides stamp new seed rows with `2026-01-01T00:00:00.000Z` so every device and the server
+agree on their version. Measurement sets refer to fields by ID, so never regenerate them.
 
 ### Soft deletes
 
@@ -327,8 +447,8 @@ used as text on a light background; it is only a button background with `#241B2F
   uses `navigateFallback: '/index.html'` with `/api/` excluded, so any in-app URL opens
   from cache when offline. `cleanupOutdatedCaches` and `clientsClaim` are on.
   `skipWaiting` is deliberately **not** set: a newly downloaded worker waits until the app
-  asks it to activate (see Updates below). There is no runtime caching yet — nothing in
-  Phase 2 talks to the network.
+  asks it to activate (see Updates below). `/api/` is never cached by the service worker
+  and is excluded from the navigation fallback — sync requests always go to the network.
 - **Registration** happens once after React mounts (`src/lib/pwaRegister.ts` calling
   `registerSW({ immediate: true })` from `virtual:pwa-register`; types come from
   `vite-plugin-pwa/client` in `src/vite-env.d.ts`). The virtual module only exists in Vite
@@ -382,8 +502,12 @@ used as text on a light background; it is only a button background with `#241B2F
   measurement form deliberately loads once with `useEffect` instead, so draft writes
   cannot reset what is being typed.
 - **Why client UUIDs?** Records must be creatable offline and uploaded later without
-  asking the server for an ID. IDs are therefore made on the device; Phase 3 upserts by
+  asking the server for an ID. IDs are therefore made on the device; the server upserts by
   this ID. The `getRandomValues` fallback exists for plain-HTTP LAN testing on iPhone.
+- **How the app reacts to sync state.** `useSyncStatus()` combines live Dexie queries
+  (`useLiveQuery` over `outbox` and `sync_meta`) with tiny `useSyncExternalStore` booleans
+  for "online" and "syncing". No polling is used: IndexedDB writes from the engine wake the
+  UI and browser `online`/`offline`/`visibilitychange` events drive the triggers.
 - **Why raw strings in drafts?** Converting to numbers too early would lose unfinished
   input like `"15."`. Parsing happens only on save.
 - **Tailwind v4 tokens.** `styles/index.css` imports Tailwind and maps each `--mg-*`
@@ -401,9 +525,11 @@ used as text on a light background; it is only a button background with `#241B2F
 - **Testing.** Vitest runs in Node against `fake-indexeddb`, so the real Dexie code is
   exercised without a browser. Tests cover the fixed seed fields, customer/field/measurement
   repositories, drafts, pre-fill rules, backup validation, merge/replace, phone/search,
-  number parsing, dates, theme resolution and install-platform detection. UI and offline
-  behaviour were additionally verified in headless Chromium at 375 px wide in light and
-  dark themes.
+  number parsing, dates, theme resolution, install-platform detection, the outbox, and the
+  sync engine with a scripted fake server (initial upload, push failures, 401, pull paging,
+  newest-wins merge, soft-delete pull). The Django suite covers auth, push/pull, seed
+  fields and management commands. UI, PWA and sync behaviour were additionally verified in
+  headless Chromium at 375 px wide.
 
 ## Manual test checklist (Phase 2)
 
@@ -432,6 +558,35 @@ HTTPS or localhost — the dev server does not register a service worker.
 
 The Phase 1 checklist below still applies unchanged.
 
+## Manual test checklist (Phase 3)
+
+Start Postgres, the Django server and the frontend (`npm run dev`), and make sure you ran
+`manage.py migrate` and `manage.py create_designer`.
+
+1. **Offline-first still works:** add/edit a customer before signing in. Everything saves
+   locally; Settings → Sync shows "Sign in to sync".
+2. **Sign in:** Settings → Sync → enter the designer username and password. After sign-in
+   the first sync uploads the data already on the phone. The card shows "Last synced just
+   now", "Pending changes 0" and Online. In Django admin the customer appears with the
+   same UUID as on the phone.
+3. **No duplicates:** press **Sync now** again — nothing new is created on the server
+   (counts stay the same).
+4. **Second device:** open the app in a fresh browser profile (or private window), sign in
+   with the same account. Customers, fields and measurement sets from the server appear.
+5. **Offline edits:** set DevTools → Network → Offline (or turn on Airplane Mode on the
+   phone) and add a measurement set. Settings → Sync shows "Offline" and "Pending changes 1".
+   Go back online (the `online` event or **Sync now**) — pending drops to 0 and last-synced
+   updates. On the other device press **Sync now** to pull it.
+6. **Conflicts:** offline on device A rename customer X to "A", offline on device B rename
+   the same customer to "B". Bring both online and sync. Both devices end up with whichever
+   edit has the latest `updated_at` on the client clock.
+7. **Soft deletes:** delete a customer on one device and sync the other — it disappears from
+   the list there too, while its measurement sets stay locally and in the backup.
+8. **Expired session:** delete the token in Django admin (or sign out on the server) and
+   press **Sync now** — you are asked to sign in again; local data is untouched.
+9. **Sign out:** Settings → Sync → Sign out. Data stays usable offline; signing in again
+   resumes syncing without re-uploading everything.
+
 ## Manual test checklist (Phase 1)
 
 1. **Theme:** open Settings. Pick Dark → app turns dark immediately and the browser bar
@@ -459,5 +614,6 @@ The Phase 1 checklist below still applies unchanged.
 
 ## Not built yet
 
-Phase 3 (Django API, login, outbox, push/pull sync, sync status). Staff accounts, orders,
-payments, photos and customer-facing pages are out of scope for now.
+Staff accounts, orders, payments, photos and customer-facing pages are out of scope for now.
+Sign-up and password reset are not exposed in the app: the designer account is created with
+`manage.py create_designer`.
