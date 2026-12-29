@@ -5,6 +5,7 @@ import App from './App';
 import { seedFields } from './db/seedFields';
 import { initTheme } from './lib/theme';
 import { usePwaRegistration } from './lib/pwaRegister';
+import { useSyncTriggers } from './sync/triggers';
 import { errorMessage } from './lib/errors';
 import './styles/index.css';
 
@@ -48,9 +49,10 @@ async function start() {
   }
 }
 
-/** Registers the service worker once the app has rendered. */
+/** Registers the service worker and sync triggers once the app has rendered. */
 function AppWithPwa() {
   usePwaRegistration();
+  useSyncTriggers();
   return <App />;
 }
 

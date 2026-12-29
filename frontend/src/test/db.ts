@@ -1,7 +1,7 @@
 import { db } from '../db/db';
 import { seedFields } from '../db/seedFields';
 
-export const SEED_TIME = '2026-01-01T08:00:00.000Z';
+export const SEED_TIME = '2026-01-01T00:00:00.000Z';
 
 /**
  * Wipe IndexedDB and optionally re-seed the fixed fields.

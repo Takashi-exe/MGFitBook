@@ -4,8 +4,8 @@ Customer measurement app for **Mode Glamour**, a fashion design business in Nige
 Built mobile-first for an iPhone used while holding a measuring tape, and designed to
 work offline.
 
-**Current state: Phases 1 and 2 complete.** The app is a local-first installable
-PWA with a full offline app shell. Phase 3 (Django backend + sync) is not built yet.
+**Current state: Phases 1, 2 and 3 complete.** The app is a local-first installable PWA
+with a full offline app shell, plus a Django/DRF/Postgres backend and offline-first sync.
 
 ## What works
 
@@ -28,6 +28,20 @@ PWA with a full offline app shell. Phase 3 (Django backend + sync) is not built 
 - Settings → **Install on your phone** with short iPhone (Safari) and Android (Chrome)
   instructions plus a storage-protection status line
 - Downloaded updates activate automatically at a safe moment (never while typing)
+
+**Phase 3 — backend and sync**
+- Django + DRF + Postgres API with client-generated UUID primary keys, soft deletes and
+  `server_updated_at` cursors
+- Single designer account created with `manage.py create_designer`; token login survives
+  offline, no public sign-up
+- Fixed-UUID seed fields seeded on the server exactly as on the device (`seed_fields`)
+- Offline outbox (one row per changed record) inside the same IndexedDB transaction as
+  every write; push is idempotent and newest `updated_at` wins
+- Pull from a `(server_updated_at, id)` keyset cursor with pagination; pulled records
+  never re-enter the outbox
+- Sync on app open, on return to the foreground, on reconnect and from **Sync now**
+  (iPhone has no Background Sync)
+- Settings → **Sync**: sign in/out, connection state, last synced time, pending count
 
 ## Quick start
 

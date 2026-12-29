@@ -1,4 +1,5 @@
 import { db } from './db';
+import { enqueueChange } from './outbox';
 import type {
   MeasurementDraft,
   MeasurementField,
@@ -95,6 +96,7 @@ export async function createMeasurementSet(
     db.customers,
     db.measurement_sets,
     db.measurement_drafts,
+    db.outbox,
     async () => {
       const customer = await db.customers.get(input.customer_id);
       if (!customer || customer.deleted_at !== null) {
@@ -110,6 +112,7 @@ export async function createMeasurementSet(
         deleted_at: null,
       };
       await db.measurement_sets.add(set);
+      await enqueueChange('measurement_sets', set.id, set.updated_at);
       await db.measurement_drafts.delete(input.customer_id);
       return set;
     },

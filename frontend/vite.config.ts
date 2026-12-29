@@ -73,6 +73,18 @@ export default defineConfig({
       },
     }),
   ],
+  server: {
+    // Same-origin API during development: the sync client always calls /api.
+    proxy: {
+      '/api': 'http://127.0.0.1:8000',
+    },
+  },
+  preview: {
+    // Same for `npm run preview` (the production build).
+    proxy: {
+      '/api': 'http://127.0.0.1:8000',
+    },
+  },
   test: {
     environment: 'node',
     setupFiles: ['./src/test/setup.ts'],

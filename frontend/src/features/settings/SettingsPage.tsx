@@ -7,6 +7,8 @@ import {
   type ThemePreference,
 } from '../../lib/theme';
 import { cx } from '../../lib/cx';
+import { formatRelativeTime } from '../../lib/time';
+import { useSyncStatus } from '../../sync/status';
 import { Screen } from '../../components/Screen';
 import { PageHeader } from '../../components/PageHeader';
 import { SegmentedControl } from '../../components/SegmentedControl';
@@ -19,7 +21,7 @@ const THEME_OPTIONS = [
   { value: 'system', label: 'System' },
 ] as const satisfies readonly { value: ThemePreference; label: string }[];
 
-const SETTINGS_LINKS = [
+const DATA_LINKS = [
   {
     to: '/settings/install',
     title: 'Install on your phone',
@@ -45,6 +47,15 @@ export function SettingsPage() {
     () => 'system' as ThemePreference,
   );
 
+  const sync = useSyncStatus();
+  const syncDescription = !sync.loaded
+    ? 'Checking sync status…'
+    : !sync.signedIn
+      ? 'Sign in to back up and share between devices'
+      : sync.needsSignIn
+        ? 'Session expired — sign in again'
+        : `${sync.lastSyncedAt ? `Last synced ${formatRelativeTime(sync.lastSyncedAt)}` : 'Not synced yet'} · ${sync.pendingCount} pending`;
+
   return (
     <Screen>
       <PageHeader backTo="/" backLabel="Back to customers" title="Settings" />
@@ -67,8 +78,20 @@ export function SettingsPage() {
         <section>
           <h2 className="text-lg font-semibold text-text">Data</h2>
           <div className="mt-3 overflow-hidden rounded-2xl border border-border bg-surface">
-            {SETTINGS_LINKS.map((item, index) => (
-              <div key={item.to} className={cx(index > 0 && 'border-t border-border')}>
+            <div>
+              <Link
+                to="/settings/sync"
+                className="flex min-h-16 items-center gap-3 px-4 py-3 transition active:bg-bg"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-semibold text-text">Sync</span>
+                  <span className="mt-0.5 block text-sm text-muted">{syncDescription}</span>
+                </span>
+                <ChevronRightIcon className="h-5 w-5 shrink-0 text-muted" />
+              </Link>
+            </div>
+            {DATA_LINKS.map((item) => (
+              <div key={item.to} className="border-t border-border">
                 <Link
                   to={item.to}
                   className="flex min-h-16 items-center gap-3 px-4 py-3 transition active:bg-bg"

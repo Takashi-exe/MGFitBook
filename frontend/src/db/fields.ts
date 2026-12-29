@@ -1,4 +1,5 @@
 import { db } from './db';
+import { enqueueChange } from './outbox';
 import type { Gender, MeasurementField } from './types';
 import { createId } from '../lib/ids';
 import { nowIso } from '../lib/time';
@@ -59,7 +60,7 @@ export async function addField(
 ): Promise<MeasurementField> {
   const clean = cleanFieldName(name);
 
-  return db.transaction('rw', db.fields, async () => {
+  return db.transaction('rw', db.fields, db.outbox, async () => {
     const live = (await db.fields.where('gender').equals(gender).toArray()).filter(
       (field) => field.deleted_at === null,
     );
@@ -76,6 +77,7 @@ export async function addField(
       deleted_at: null,
     };
     await db.fields.add(field);
+    await enqueueChange('fields', field.id, field.updated_at);
     return field;
   });
 }
@@ -91,7 +93,7 @@ export async function renameField(
 ): Promise<MeasurementField> {
   const clean = cleanFieldName(name);
 
-  return db.transaction('rw', db.fields, async () => {
+  return db.transaction('rw', db.fields, db.outbox, async () => {
     const existing = await db.fields.get(id);
     if (!existing || existing.deleted_at !== null) throw new Error('Field not found.');
 
@@ -102,6 +104,7 @@ export async function renameField(
 
     const updated: MeasurementField = { ...existing, name: clean, updated_at: at };
     await db.fields.put(updated);
+    await enqueueChange('fields', updated.id, updated.updated_at);
     return updated;
   });
 }
@@ -112,7 +115,7 @@ export async function moveField(
   direction: 'up' | 'down',
   at: string = nowIso(),
 ): Promise<void> {
-  await db.transaction('rw', db.fields, async () => {
+  await db.transaction('rw', db.fields, db.outbox, async () => {
     const existing = await db.fields.get(id);
     if (!existing || existing.deleted_at !== null) throw new Error('Field not found.');
 
@@ -133,7 +136,9 @@ export async function moveField(
     for (let position = 0; position < reordered.length; position += 1) {
       const field = reordered[position];
       if (field.position !== position) {
-        await db.fields.put({ ...field, position, updated_at: at });
+        const updated: MeasurementField = { ...field, position, updated_at: at };
+        await db.fields.put(updated);
+        await enqueueChange('fields', updated.id, updated.updated_at);
       }
     }
   });
@@ -144,10 +149,12 @@ export async function moveField(
  * older measurement sets can still display its values and name.
  */
 export async function softDeleteField(id: string, at: string = nowIso()): Promise<void> {
-  await db.transaction('rw', db.fields, async () => {
+  await db.transaction('rw', db.fields, db.outbox, async () => {
     const existing = await db.fields.get(id);
     if (!existing || existing.deleted_at !== null) throw new Error('Field not found.');
 
-    await db.fields.put({ ...existing, deleted_at: at, updated_at: at });
+    const deleted: MeasurementField = { ...existing, deleted_at: at, updated_at: at };
+    await db.fields.put(deleted);
+    await enqueueChange('fields', deleted.id, deleted.updated_at);
   });
 }

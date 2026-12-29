@@ -1,6 +1,5 @@
 import type { Gender } from './types';
-import { db } from './db';
-import { nowIso } from '../lib/time';
+import { db, SYNC_TIMESTAMP } from './db';
 
 export interface SeedFieldDefinition {
   id: string;
@@ -11,7 +10,7 @@ export interface SeedFieldDefinition {
 
 /**
  * Fixed, hard-coded UUIDs (UUID v5 of "field/<gender>/<slug>").
- * Every device and — from Phase 3 — the server must use these exact IDs.
+ * Every device and the server (backend/sync/seed.py) must use these exact IDs.
  * Never regenerate them: measurement sets refer to fields by these IDs.
  */
 export const SEED_FIELDS: readonly SeedFieldDefinition[] = [
@@ -51,8 +50,12 @@ export const SEED_FIELDS: readonly SeedFieldDefinition[] = [
  * Insert any seed field whose fixed ID is not in the database yet.
  * Existing rows are never overwritten, so a renamed or deleted seed field
  * stays renamed/deleted across launches.
+ *
+ * Seed rows are not customer edits: they are not queued in the outbox. They
+ * get the shared fixed timestamp (matching backend/sync/seed.py) so a fresh
+ * device's untouched seeds never outrank changes synced from another device.
  */
-export async function seedFields(at: string = nowIso()): Promise<void> {
+export async function seedFields(at: string = SYNC_TIMESTAMP): Promise<void> {
   await db.transaction('rw', db.fields, async () => {
     const existing = await db.fields.bulkGet(SEED_FIELDS.map((field) => field.id));
     const missing = SEED_FIELDS.filter((_, index) => existing[index] === undefined).map(

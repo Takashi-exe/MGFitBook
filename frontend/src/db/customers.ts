@@ -1,4 +1,5 @@
 import { db } from './db';
+import { enqueueChange } from './outbox';
 import type { Customer, Gender } from './types';
 import { createId } from '../lib/ids';
 import { nowIso } from '../lib/time';
@@ -57,7 +58,10 @@ export async function createCustomer(
     updated_at: at,
     deleted_at: null,
   };
-  await db.customers.add(customer);
+  await db.transaction('rw', db.customers, db.outbox, async () => {
+    await db.customers.add(customer);
+    await enqueueChange('customers', customer.id, customer.updated_at);
+  });
   return customer;
 }
 
@@ -68,7 +72,7 @@ export async function updateCustomer(
 ): Promise<Customer> {
   const clean = cleanCustomerInput(input);
 
-  return db.transaction('rw', db.customers, db.measurement_drafts, async () => {
+  return db.transaction('rw', db.customers, db.measurement_drafts, db.outbox, async () => {
     const existing = await db.customers.get(id);
     if (!existing || existing.deleted_at !== null) {
       throw new Error('Customer not found.');
@@ -76,6 +80,7 @@ export async function updateCustomer(
 
     const updated: Customer = { ...existing, ...clean, updated_at: at };
     await db.customers.put(updated);
+    await enqueueChange('customers', updated.id, updated.updated_at);
 
     // A draft belongs to the old gender's fields; it cannot carry over.
     if (existing.gender !== updated.gender) {
@@ -91,13 +96,15 @@ export async function updateCustomer(
  * Measurement history is kept; the customer and their draft are hidden.
  */
 export async function softDeleteCustomer(id: string, at: string = nowIso()): Promise<void> {
-  await db.transaction('rw', db.customers, db.measurement_drafts, async () => {
+  await db.transaction('rw', db.customers, db.measurement_drafts, db.outbox, async () => {
     const existing = await db.customers.get(id);
     if (!existing || existing.deleted_at !== null) {
       throw new Error('Customer not found.');
     }
 
-    await db.customers.put({ ...existing, deleted_at: at, updated_at: at });
+    const deleted: Customer = { ...existing, deleted_at: at, updated_at: at };
+    await db.customers.put(deleted);
+    await enqueueChange('customers', deleted.id, deleted.updated_at);
     await db.measurement_drafts.delete(id);
   });
 }

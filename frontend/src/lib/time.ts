@@ -57,3 +57,30 @@ export function formatDisplayDate(iso: string): string {
     year: 'numeric',
   }).format(date);
 }
+
+/**
+ * Short relative time for "last synced", e.g. "just now", "5 min ago",
+ * "3 hours ago", "2 days ago". Falls back to the date for older values.
+ */
+export function formatRelativeTime(iso: string, now: Date = new Date()): string {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return '';
+
+  const diffMs = now.getTime() - then.getTime();
+  if (diffMs < 0) return 'just now';
+
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes === 1) return '1 min ago';
+  if (minutes < 60) return `${minutes} min ago`;
+
+  const hours = Math.floor(minutes / 60);
+  if (hours === 1) return '1 hour ago';
+  if (hours < 24) return `${hours} hours ago`;
+
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+
+  return formatDisplayDate(iso);
+}

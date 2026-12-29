@@ -1,7 +1,11 @@
 import { db } from './db';
 import type { Customer, Gender, MeasurementField, MeasurementSet, Unit } from './types';
+import { enqueueChanges } from './outbox';
+import { pickNewerRecords } from './merge';
 import { UUID_PATTERN } from '../lib/ids';
 import { isIsoTimestamp, nowIso } from '../lib/time';
+
+export { pickNewerRecords } from './merge';
 
 export const BACKUP_FORMAT = 'mg-fit-book-backup';
 export const BACKUP_VERSION = 1;
@@ -276,32 +280,12 @@ export function countBackup(
 }
 
 /**
- * Newest updated_at wins. Returns only the incoming records that should be
- * written; on an exact timestamp tie the local copy is kept.
- */
-export function pickNewerRecords<T extends { id: string; updated_at: string }>(
-  localRows: readonly (T | undefined)[],
-  incoming: readonly T[],
-): { toPut: T[]; keptLocal: number } {
-  const toPut: T[] = [];
-  let keptLocal = 0;
-
-  incoming.forEach((record, index) => {
-    const local = localRows[index];
-    if (local === undefined || Date.parse(record.updated_at) > Date.parse(local.updated_at)) {
-      toPut.push(record);
-    } else {
-      keptLocal += 1;
-    }
-  });
-
-  return { toPut, keptLocal };
-}
-
-/**
  * Merge keeps local records and applies newer ones from the backup.
  * Replace clears this device's data (including drafts) and restores the
  * backup exactly. Both run in one IndexedDB transaction.
+ *
+ * Imported records count as local edits: they are queued in the outbox so
+ * the next sync uploads them.
  */
 export async function importBackup(
   backup: BackupFile,
@@ -318,16 +302,35 @@ export async function importBackup(
     db.fields,
     db.measurement_sets,
     db.measurement_drafts,
+    db.outbox,
     async () => {
       if (mode === 'replace') {
         await db.customers.clear();
         await db.fields.clear();
         await db.measurement_sets.clear();
         await db.measurement_drafts.clear();
+        await db.outbox.clear();
 
         await db.customers.bulkPut(customers);
         await db.fields.bulkPut(fields);
         await db.measurement_sets.bulkPut(measurementSets);
+        await enqueueChanges([
+          ...fields.map((field) => ({
+            entity: 'fields' as const,
+            record_id: field.id,
+            updated_at: field.updated_at,
+          })),
+          ...customers.map((customer) => ({
+            entity: 'customers' as const,
+            record_id: customer.id,
+            updated_at: customer.updated_at,
+          })),
+          ...measurementSets.map((set) => ({
+            entity: 'measurement_sets' as const,
+            record_id: set.id,
+            updated_at: set.updated_at,
+          })),
+        ]);
 
         written = customers.length + fields.length + measurementSets.length;
         keptLocal = 0;
@@ -352,6 +355,24 @@ export async function importBackup(
       if (customerMerge.toPut.length > 0) await db.customers.bulkPut(customerMerge.toPut);
       if (fieldMerge.toPut.length > 0) await db.fields.bulkPut(fieldMerge.toPut);
       if (setMerge.toPut.length > 0) await db.measurement_sets.bulkPut(setMerge.toPut);
+
+      await enqueueChanges([
+        ...fieldMerge.toPut.map((field) => ({
+          entity: 'fields' as const,
+          record_id: field.id,
+          updated_at: field.updated_at,
+        })),
+        ...customerMerge.toPut.map((customer) => ({
+          entity: 'customers' as const,
+          record_id: customer.id,
+          updated_at: customer.updated_at,
+        })),
+        ...setMerge.toPut.map((set) => ({
+          entity: 'measurement_sets' as const,
+          record_id: set.id,
+          updated_at: set.updated_at,
+        })),
+      ]);
 
       written = customerMerge.toPut.length + fieldMerge.toPut.length + setMerge.toPut.length;
       keptLocal = customerMerge.keptLocal + fieldMerge.keptLocal + setMerge.keptLocal;
