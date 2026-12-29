@@ -84,6 +84,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env          # edit POSTGRES_* and DJANGO_SECRET_KEY
+python manage.py makemigrations sync   # first time only: create sync/migrations/0001_initial.py
 python manage.py migrate
 python manage.py create_designer --username designer   # prompts for a password
 python manage.py runserver 127.0.0.1:8000
