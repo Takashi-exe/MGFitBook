@@ -37,8 +37,13 @@ with a full offline app shell, plus a Django/DRF/Postgres backend and offline-fi
 - Fixed-UUID seed fields seeded on the server exactly as on the device (`seed_fields`)
 - Offline outbox (one row per changed record) inside the same IndexedDB transaction as
   every write; push is idempotent and newest `updated_at` wins
-- Pull from a `(server_updated_at, id)` keyset cursor with pagination; pulled records
-  never re-enter the outbox
+- Pull from a `(server_updated_at, id)` keyset cursor with pagination; every non-empty page
+  returns the cursor of its last row (the final page too), with full microsecond precision;
+  pulled records never re-enter the outbox
+- Login is rate-limited per IP (default 5/min, `LOGIN_THROTTLE_RATE`)
+- Django serves the built PWA itself (`/` and every app route return `index.html`), with
+  HTTPS redirect, secure cookies and HSTS on by default when `DEBUG=0`, and a gunicorn
+  config for production
 - Sync on app open, on return to the foreground, on reconnect and from **Sync now**
   (iPhone has no Background Sync)
 - Settings → **Sync**: sign in/out, connection state, last synced time, pending count
@@ -120,11 +125,143 @@ API endpoints (all under `/api/`):
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `health/` | Liveness check, no auth |
-| `POST` | `auth/login/` | `{username, password}` → `{token, username}` |
+| `POST` | `auth/login/` | `{username, password}` → `{token, username}`; throttled per IP |
 | `POST` | `auth/logout/` | Revoke the token |
 | `GET` | `auth/me/` | Current username |
 | `POST` | `sync/push/` | `{fields, customers, measurement_sets}` → per-record `created`/`updated`/`ignored` |
-| `GET` | `sync/pull/?since=&since_id=&limit=` | Changes ordered by `(server_updated_at, id)` with `next_cursor` and `has_more` |
+| `GET` | `sync/pull/?since=&since_id=&limit=` | Changes ordered by `(server_updated_at, id)` with `next_cursor` (on every non-empty page) and `has_more` |
+
+Timestamps sent to the API must include a timezone (`Z` or a `+HH:MM` offset); naive
+timestamps are rejected with `400`. Record timestamps are returned in UTC with millisecond
+precision; only the pull cursor keeps full microsecond precision.
+
+### Deployment (production)
+
+One server serves both the API and the built PWA on the same origin. nginx terminates
+HTTPS and proxies to gunicorn.
+
+1. **Build the frontend:** `cd frontend && npm ci && npm run build`. Django then serves
+   `frontend/dist` for `/` and every app route (`index.html` fallback, so a hard reload on
+   `/settings` works with `DEBUG=0`), and WhiteNoise serves the hashed assets under
+   `/assets` plus the root files (`sw.js`, manifest, icons). A missing build or a missing
+   asset returns 404, never `index.html`.
+2. **Configure `backend/.env`:**
+
+   ```bash
+   DJANGO_DEBUG=0
+   DJANGO_SECRET_KEY=...                      # long random string, never commit it
+   DJANGO_ALLOWED_HOSTS=fitbook.example.com
+   POSTGRES_DB=mgfitbook
+   POSTGRES_USER=mgfitbook
+   POSTGRES_PASSWORD=...
+   CSRF_TRUSTED_ORIGINS=https://fitbook.example.com
+   ```
+
+   With `DJANGO_DEBUG=0` these default on: `SECURE_SSL_REDIRECT` (HTTP → HTTPS),
+   `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, one-year `SECURE_HSTS_SECONDS` and
+   `SECURE_PROXY_SSL_HEADER` (trusts `X-Forwarded-Proto: https` from the proxy). Every flag
+   has an env override (`DJANGO_SECURE_SSL_REDIRECT=0`, `DJANGO_SECURE_HSTS_SECONDS=0`, …)
+   — only use them for plain-HTTP LAN testing or a different TLS setup.
+   `LOGIN_THROTTLE_RATE` (default `5/min`) sets the per-IP login limit.
+3. **Prepare Django:**
+
+   ```bash
+   cd backend
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   python manage.py collectstatic --noinput   # admin static files with DEBUG=0
+   python manage.py migrate
+   python manage.py create_designer --username designer
+   ```
+
+4. **Run gunicorn** (`backend/gunicorn.conf.py` binds `127.0.0.1:8000` with two workers and
+   logs to stdout/stderr):
+
+   ```bash
+   .venv/bin/gunicorn -c gunicorn.conf.py config.wsgi:application
+   ```
+
+   To keep it running, a systemd unit such as `/etc/systemd/system/mgfitbook.service`:
+
+   ```ini
+   [Unit]
+   Description=MG Fit Book backend
+   After=network.target postgresql.service
+
+   [Service]
+   User=mgfitbook
+   WorkingDirectory=/srv/mgfitbook/backend
+   ExecStart=/srv/mgfitbook/backend/.venv/bin/gunicorn -c gunicorn.conf.py config.wsgi:application
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   The service user needs read access to `backend/`, `backend/.env` and `frontend/dist`.
+5. **Put nginx with TLS in front** (for example `sudo certbot --nginx -d fitbook.example.com`):
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name fitbook.example.com;
+
+       location / {
+           proxy_pass http://127.0.0.1:8000;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+   }
+   ```
+
+   nginx must send `X-Forwarded-Proto`, otherwise Django's HTTPS redirect loops. If you
+   host the frontend separately instead, set `VITE_API_BASE_URL` (see
+   `frontend/.env.example`) and add the frontend origin to `CORS_ALLOWED_ORIGINS` /
+   `CSRF_TRUSTED_ORIGINS`.
+6. **Check:** `https://fitbook.example.com/` and `/settings` load the app, `/api/health/`
+   answers `{"ok": true}` over HTTPS, plain `http://` redirects to `https://`, and
+   Settings → Sync signs in and syncs. After deploying a new build, restart gunicorn and
+   run `python manage.py migrate` if models changed.
+
+### Database backups
+
+Postgres is the server's authoritative copy; every phone also keeps a copy in IndexedDB.
+Back up the database regularly and keep copies off the server.
+
+- **One-off backup** (custom compressed format, restored with `pg_restore`):
+
+  ```bash
+  mkdir -p ~/mgfitbook-backups
+  pg_dump -Fc -U mgfitbook -h 127.0.0.1 -d mgfitbook \
+    -f ~/mgfitbook-backups/mgfitbook-$(date +%Y%m%d-%H%M).dump
+  ```
+
+  Put the password in `~/.pgpass` (mode `600`) or set `PGPASSWORD` for the command.
+- **Nightly backup with 30-day retention** (`crontab -e`):
+
+  ```cron
+  17 2 * * * pg_dump -Fc -U mgfitbook -h 127.0.0.1 -d mgfitbook -f /home/mgfitbook/mgfitbook-backups/mgfitbook-$(date +\%Y\%m\%d-\%H\%M).dump && find /home/mgfitbook/mgfitbook-backups -name 'mgfitbook-*.dump' -mtime +30 -delete
+  ```
+
+  Also copy the dumps to another machine or storage service (rsync, any S3-compatible
+  storage); a backup that only lives on the server is not a backup.
+- **Restore** into a fresh database first, verify it, then switch:
+
+  ```bash
+  createdb -U mgfitbook -h 127.0.0.1 mgfitbook_restore
+  pg_restore -U mgfitbook -h 127.0.0.1 -d mgfitbook_restore mgfitbook-20260101-0217.dump
+  python manage.py migrate --check   # with POSTGRES_DB=mgfitbook_restore
+  ```
+
+  To restore over the current database instead, use `pg_restore --clean --if-exists`
+  with gunicorn stopped, then start it again.
+- **Recovery with an empty database:** devices hold their own copy. After `migrate` and
+  `create_designer`, **sign out and sign in again** on each device — sign-in resets the
+  initial-upload flag, so the next sync uploads all local records and nothing is lost even
+  without a recent dump.
+- **Per-device backup:** Settings → Backup & restore still exports a JSON file of
+  everything on that phone (including soft deletes).
 
 ### Testing the PWA on an iPhone
 
@@ -175,8 +312,12 @@ The UI still reads and writes only IndexedDB. Sync runs beside it and never bloc
    no newer local edit arrived while the request was in flight.
 3. **Pull.** `GET /api/sync/pull/?since=&since_id=&limit=` returns records ordered by
    `(server_updated_at, id)` with a keyset cursor, so a client resumes without gaps or
-   repeats. Pulled changes are merged with newest `updated_at` winning (local wins ties)
-   and are **not** put back in the outbox. The cursor is stored in `sync_meta`.
+   repeats. Every non-empty page — including the last one — returns `next_cursor` for its
+   last row, and the client saves it after each page, so a sync with fewer records than a
+   page does not download them again next time. The cursor keeps full microsecond
+   precision (record timestamps stay millisecond ISO strings). Pulled changes are merged
+   with newest `updated_at` winning (local wins ties) and are **not** put back in the
+   outbox. The cursor is stored in `sync_meta`.
 4. **First sign-in.** If the phone already had data, the first sync queues everything once
    and uploads it; ids are client UUIDs so it is uploaded without duplicating anything and
    is safe to repeat if the app is closed mid-way.
@@ -202,10 +343,13 @@ timestamp), so they sync the same way. Drafts are local-only and never synced.
   its customer, the push is rejected with a clear message; the client sends customers
   first, and a later sync retries.
 - Tokens are long-lived and sent over `Authorization: Token …`; use HTTPS in production
-  (the PWA already requires HTTPS for the service worker). Rotate the token by signing
-  in again after deleting it in the admin.
+  (the PWA already requires HTTPS for the service worker, and Django's production defaults
+  enforce the redirect). Rotate the token by signing in again after deleting it in the
+  admin. Login attempts are throttled per IP (`5/min` by default, `LOGIN_THROTTLE_RATE`).
 - Pull pages are capped at 200 records per call (500 max) and the client loops until
-  `has_more` is false.
+  `has_more` is false. `next_cursor` is returned on every non-empty page, including the
+  last, so the saved cursor advances after a single-page sync.
+- Timestamps must carry a timezone (`Z` or `+HH:MM`); the API rejects naive timestamps.
 
 ## Folder structure
 
@@ -276,16 +420,17 @@ MGFitBook/
         └── test/                   # fake-indexeddb setup, DB reset, factories
 
 backend/                            # Phase 3 sync server
-├── manage.py, requirements.txt, .env.example
+├── manage.py, requirements.txt, gunicorn.conf.py, .env.example
 ├── config/                         # settings (from env), urls, wsgi/asgi
+│   └── views.py                    # serves frontend/dist/index.html for app routes
 └── sync/
     ├── models.py                   # SyncRecord base + Customer, MeasurementField, MeasurementSet
-    ├── serializers.py              # validation for push/pull
-    ├── views_auth.py               # login / logout / me / health
+    ├── serializers.py              # validation for push/pull (timezone required)
+    ├── views_auth.py               # login (rate-limited) / logout / me / health
     ├── views_sync.py               # push upserts, pull cursor stream
     ├── seed.py                     # the same 27 fixed field UUIDs
     ├── management/commands/        # create_designer, seed_fields
-    └── tests/                      # auth, push, pull, commands
+    └── tests/                      # auth, push, pull, commands, frontend serving, production
 ```
 
 ## How the data layer works
@@ -542,8 +687,10 @@ used as text on a light background; it is only a button background with `#241B2F
   repositories, drafts, pre-fill rules, backup validation, merge/replace, phone/search,
   number parsing, dates, theme resolution, install-platform detection, the outbox, and the
   sync engine with a scripted fake server (initial upload, push failures, 401, pull paging,
-  newest-wins merge, soft-delete pull). The Django suite covers auth, push/pull, seed
-  fields and management commands. UI, PWA and sync behaviour were additionally verified in
+  newest-wins merge, soft-delete pull, last-page cursor, `VITE_API_BASE_URL`). The Django
+  suite covers auth and login throttling, push/pull, timestamp validation, seed fields,
+  management commands, SPA serving with `DEBUG=0`, and production settings (HTTPS
+  redirect, secure cookies, HSTS). UI, PWA and sync behaviour were additionally verified in
   headless Chromium at 375 px wide.
 
 ## Manual test checklist (Phase 2)

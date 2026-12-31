@@ -66,7 +66,16 @@ class PullTests(TestCase):
             pages += 1
             seen.extend(item["id"] for item in body["changes"])
             if not body["has_more"]:
-                self.assertIsNone(body["next_cursor"])
+                # The last page still carries the cursor of its last row so a
+                # client can save its position without another round trip.
+                self.assertIsNotNone(body["next_cursor"])
+                after = self.pull(
+                    limit=2,
+                    since=body["next_cursor"]["since"],
+                    since_id=body["next_cursor"]["since_id"],
+                )
+                self.assertEqual(after["changes"], [])
+                self.assertIsNone(after["next_cursor"])
                 break
             self.assertIsNotNone(body["next_cursor"])
             cursor = {
@@ -129,9 +138,66 @@ class PullTests(TestCase):
 
         self.assertEqual([item["name"] for item in body["changes"]], ["Mine"])
 
+    def test_cursor_keeps_microsecond_precision(self):
+        ids = [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+        ]
+        # Both rows fall inside the same millisecond, so a millisecond-rounded
+        # cursor would serve the first row again on the next page.
+        times = [
+            datetime(2026, 1, 1, 12, 0, 0, 100_500, tzinfo=dt_timezone.utc),
+            datetime(2026, 1, 1, 12, 0, 0, 100_900, tzinfo=dt_timezone.utc),
+        ]
+        for index, (record_id, at) in enumerate(zip(ids, times)):
+            Customer.objects.create(
+                id=record_id,
+                owner=self.user,
+                name=f"Customer {index}",
+                gender="F",
+                created_at=at,
+                updated_at=at,
+            )
+            Customer.objects.filter(pk=record_id).update(server_updated_at=at)
+
+        first = self.pull(limit=1)
+        self.assertEqual([item["id"] for item in first["changes"]], [ids[0]])
+        self.assertTrue(first["has_more"])
+        cursor = first["next_cursor"]
+        self.assertEqual(cursor["since"], "2026-01-01T12:00:00.100500Z")
+        self.assertEqual(cursor["since_id"], ids[0])
+
+        second = self.pull(limit=5, since=cursor["since"], since_id=cursor["since_id"])
+        self.assertEqual([item["id"] for item in second["changes"]], [ids[1]])
+        self.assertFalse(second["has_more"])
+
+    def test_last_page_returns_the_cursor_of_its_last_row(self):
+        customer = customer_payload()
+        self.client.post("/api/sync/push/", {"customers": [customer]}, format="json")
+
+        body = self.pull()
+
+        self.assertFalse(body["has_more"])
+        stored = Customer.objects.get(pk=customer["id"])
+        self.assertEqual(
+            body["next_cursor"],
+            {
+                "since": stored.server_updated_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "since_id": customer["id"],
+            },
+        )
+        # Resuming from that cursor returns nothing new.
+        again = self.pull(since=body["next_cursor"]["since"], since_id=body["next_cursor"]["since_id"])
+        self.assertEqual(again["changes"], [])
+        self.assertIsNone(again["next_cursor"])
+
     def test_rejects_bad_cursor_and_limits(self):
         self.assertEqual(
             self.client.get("/api/sync/pull/", {"since": "yesterday"}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.get("/api/sync/pull/", {"since": "2026-01-01T09:00:00"}).status_code,
+            400,
         )
         self.assertEqual(
             self.client.get("/api/sync/pull/", {"since_id": "nope"}).status_code, 400

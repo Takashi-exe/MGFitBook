@@ -26,6 +26,7 @@ from .serializers import (
     customer_payload,
     field_payload,
     iso,
+    iso_cursor,
     parse_uuid,
     set_payload,
 )
@@ -286,10 +287,13 @@ def pull(request):
         item.update(payload(row))
         changes.append(item)
 
+    # Always hand back the cursor of the last row on the page, including the
+    # final page: that is how a client with fewer than one page of changes
+    # advances its saved cursor instead of re-downloading everything.
     next_cursor = None
-    if has_more and page:
+    if page:
         last_at, last_id = page[-1][0], page[-1][1]
-        next_cursor = {"since": iso(last_at), "since_id": last_id}
+        next_cursor = {"since": iso_cursor(last_at), "since_id": last_id}
 
     return Response(
         {

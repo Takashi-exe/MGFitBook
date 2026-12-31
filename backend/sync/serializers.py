@@ -1,26 +1,60 @@
 """Serializers that validate sync payloads and shape domain records.
 
-Timestamps are accepted as ISO 8601 strings with a UTC offset or ``Z`` and are
-returned as ISO 8601 in UTC with ``Z`` (the same shape the client stores).
-DRF's ``DateTimeField`` rejects naive timestamps and non-dates.
+Timestamps must be ISO 8601 strings with a UTC offset or ``Z``; naive
+timestamps are rejected. They are returned as ISO 8601 in UTC with ``Z``
+(the same shape the client stores), rounded to milliseconds except for pull
+cursors, which keep full microsecond precision.
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from rest_framework import serializers
 
 from .models import Customer, MeasurementField, MeasurementSet
 
-# One fixed timestamp shape for every response and for error messages.
-ISO_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+NO_TIMEZONE_ERROR = (
+    "Timestamps must include a timezone, for example 2026-01-01T09:00:00Z."
+)
 
 
 def iso(value):
+    """Millisecond ISO timestamp used for records and responses."""
     if value is None:
         return None
     return value.strftime("%Y-%m-%dT%H:%M:%S.") + f"{value.microsecond // 1000:03d}Z"
+
+
+def iso_cursor(value):
+    """Full microsecond ISO timestamp used only for pull cursors.
+
+    Payload timestamps match the client's millisecond shape, but a cursor cut
+    to milliseconds makes keyset pagination serve rows that share that
+    millisecond a second time, so cursors keep every microsecond.
+    """
+    if value is None:
+        return None
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+class StrictDateTimeField(serializers.DateTimeField):
+    """DateTimeField that rejects values without an explicit timezone."""
+
+    def to_internal_value(self, value):
+        if isinstance(value, str):
+            text = value.strip()
+            parse_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+            try:
+                parsed = datetime.fromisoformat(parse_text)
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.tzinfo is None:
+                raise serializers.ValidationError(NO_TIMEZONE_ERROR)
+        elif isinstance(value, datetime) and value.tzinfo is None:
+            raise serializers.ValidationError(NO_TIMEZONE_ERROR)
+        return super().to_internal_value(value)
 
 
 def parse_uuid(value):
@@ -34,9 +68,9 @@ def parse_uuid(value):
 
 class BaseRecordSerializer(serializers.Serializer):
     id = serializers.UUIDField()
-    created_at = serializers.DateTimeField()
-    updated_at = serializers.DateTimeField()
-    deleted_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    created_at = StrictDateTimeField()
+    updated_at = StrictDateTimeField()
+    deleted_at = StrictDateTimeField(required=False, allow_null=True, default=None)
 
 
 class CustomerSerializer(BaseRecordSerializer):
@@ -69,7 +103,7 @@ class MeasurementFieldSerializer(BaseRecordSerializer):
 
 class MeasurementSetSerializer(BaseRecordSerializer):
     customer_id = serializers.UUIDField()
-    taken_at = serializers.DateTimeField()
+    taken_at = StrictDateTimeField()
     unit = serializers.ChoiceField(choices=["in", "cm"])
     values = serializers.DictField()
     notes = serializers.CharField(allow_blank=True, default="")

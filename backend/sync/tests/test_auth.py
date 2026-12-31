@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -7,8 +8,13 @@ from .helpers import client_for, make_user
 
 class AuthTests(TestCase):
     def setUp(self):
+        # Throttle counters live in the cache (shared across tests in a run).
+        cache.clear()
         self.user = make_user(password="correct-horse-1")
         self.client = APIClient()
+
+    def tearDown(self):
+        cache.clear()
 
     def test_health_is_public(self):
         response = self.client.get("/api/health/")
@@ -65,3 +71,37 @@ class AuthTests(TestCase):
     def test_admin_login_exists(self):
         self.assertEqual(self.client.get("/admin/login/").status_code, 200)
         self.assertEqual(reverse("auth-me"), "/api/auth/me/")
+
+
+class LoginRateLimitTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = make_user(password="correct-horse-1")
+        self.client = APIClient()
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_login_is_rate_limited(self):
+        # The default rate is 5/min per IP; the sixth attempt is refused.
+        for attempt in range(5):
+            response = self.client.post(
+                "/api/auth/login/",
+                {"username": "designer", "password": "wrong-password"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 400, f"attempt {attempt + 1}")
+
+        blocked = self.client.post(
+            "/api/auth/login/",
+            {"username": "designer", "password": "correct-horse-1"},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("throttled", blocked.json()["detail"].lower())
+
+    def test_other_endpoints_are_not_throttled_by_the_login_scope(self):
+        cache.clear()
+        for _ in range(6):
+            response = self.client.get("/api/health/")
+            self.assertEqual(response.status_code, 200)

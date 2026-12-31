@@ -1,4 +1,4 @@
-import { ApiError } from './api';
+import { ApiError, apiBaseUrl } from './api';
 import { db, type OutboxEntry, type SyncEntity } from '../db/db';
 import { clearPushed, enqueueChanges, listOutbox } from '../db/outbox';
 import { deleteMeta, getMeta, setMeta } from '../db/syncMeta';
@@ -215,7 +215,7 @@ async function postPush(
   payload: Record<SyncEntity, unknown[]>,
   options: EngineOptions,
 ): Promise<PushResponse> {
-  const url = joinUrl(options.baseUrl ?? '/api', 'sync/push/');
+  const url = joinUrl(options.baseUrl ?? apiBaseUrl(), 'sync/push/');
   const response = await (options.fetcher ?? fetch)(url, {
     method: 'POST',
     headers: {
@@ -250,6 +250,10 @@ async function pullAll(token: string, options: EngineOptions): Promise<number> {
       total += response.changes.length;
     }
 
+    // `next_cursor` is the cursor of the last row on this page and is sent on
+    // every non-empty page, including the last one. Saving it even when there
+    // is no further page is what stops the next sync from downloading the same
+    // records again.
     if (response.next_cursor) {
       cursor = {
         since: response.next_cursor.since,
@@ -274,7 +278,7 @@ async function getPullPage(
     params.set('since', cursor.since);
     if (cursor.since_id) params.set('since_id', cursor.since_id);
   }
-  const url = `${joinUrl(options.baseUrl ?? '/api', 'sync/pull/')}?${params.toString()}`;
+  const url = `${joinUrl(options.baseUrl ?? apiBaseUrl(), 'sync/pull/')}?${params.toString()}`;
   const response = await (options.fetcher ?? fetch)(url, {
     method: 'GET',
     headers: { Accept: 'application/json', Authorization: `Token ${token}` },

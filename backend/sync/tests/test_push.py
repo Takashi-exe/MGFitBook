@@ -180,3 +180,41 @@ class PushTests(TestCase):
         self.assertEqual(self.push(customers=[bad_uuid]).status_code, 400)
         naive_time = customer_payload(created_at="2026-01-01T09:00:00")
         self.assertEqual(self.push(customers=[naive_time]).status_code, 400)
+
+    def test_rejects_timestamps_without_a_timezone(self):
+        naive = "2026-01-01T09:00:00"
+        for field_name in ("created_at", "updated_at", "deleted_at"):
+            payload = customer_payload(**{field_name: naive})
+            response = self.push(customers=[payload])
+            self.assertEqual(response.status_code, 400, field_name)
+            self.assertIn("timezone", str(response.json()), field_name)
+        self.assertEqual(Customer.objects.count(), 0)
+
+        customer = customer_payload()
+        naive_set = set_payload(customer_id=customer["id"], taken_at=naive)
+        self.assertEqual(
+            self.push(customers=[customer], measurement_sets=[naive_set]).status_code, 400
+        )
+        self.assertEqual(Customer.objects.count(), 0)
+        self.assertEqual(MeasurementSet.objects.count(), 0)
+
+    def test_accepts_explicit_offsets_and_stores_them_in_utc(self):
+        customer = customer_payload(
+            created_at="2026-01-01T10:00:00+01:00",
+            updated_at="2026-01-01T10:00:00+01:00",
+        )
+        response = self.push(customers=[customer])
+        self.assertEqual(response.status_code, 200, response.content)
+        stored = Customer.objects.get(pk=customer["id"])
+        self.assertEqual(stored.updated_at.isoformat(), "2026-01-01T09:00:00+00:00")
+        self.assertEqual(stored.created_at.isoformat(), "2026-01-01T09:00:00+00:00")
+
+    def test_empty_values_are_rejected(self):
+        customer = customer_payload()
+        empty = set_payload(customer_id=customer["id"], values={})
+        # The helper must keep an explicit empty dict instead of substituting
+        # the default measurement, or this test would never send {}.
+        self.assertEqual(empty["values"], {})
+        response = self.push(customers=[customer], measurement_sets=[empty])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(MeasurementSet.objects.count(), 0)

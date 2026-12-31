@@ -123,6 +123,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": [
         "rest_framework.parsers.JSONParser",
     ],
+    # Only POST auth/login/ is throttled (it is the only view with a scope).
+    "DEFAULT_THROTTLE_RATES": {
+        "login": os.environ.get("LOGIN_THROTTLE_RATE", "5/min"),
+    },
 }
 
 # CORS: the Vite dev/preview server can live on another port/origin.
@@ -145,8 +149,26 @@ if DEBUG:
         )
     )
 
+# Production hardening. HTTPS redirect, secure cookies and HSTS switch on when
+# DEBUG is off; every flag has an env override for plain-HTTP LAN testing or a
+# deployment that terminates TLS in a different way (see backend/.env.example).
+SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
+# gunicorn speaks HTTP; nginx (or another TLS proxy) must set X-Forwarded-Proto.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SESSION_COOKIE_SECURE = env_bool("DJANGO_SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = env_bool("DJANGO_CSRF_COOKIE_SECURE", not DEBUG)
+SECURE_HSTS_SECONDS = int(
+    os.environ.get("DJANGO_SECURE_HSTS_SECONDS", "0" if DEBUG else "31536000")
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool(
+    "DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG
+)
+SECURE_HSTS_PRELOAD = env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
+
 # When Django also serves the built PWA (frontend/dist), WhiteNoise handles
-# its static assets. The folder may not exist during early development.
+# its static assets and root files (sw.js, manifest, icons); config.views
+# serves index.html for the app routes. The folder may not exist during early
+# development.
 FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
 WHITENOISE_ROOT = str(FRONTEND_DIST) if FRONTEND_DIST.exists() else None
 

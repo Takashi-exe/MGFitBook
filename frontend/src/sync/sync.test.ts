@@ -70,6 +70,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('login', () => {
@@ -396,6 +397,56 @@ describe('pull', () => {
     expect(cursor).toEqual({ since: T1, since_id: firstId });
   });
 
+  it('saves the cursor from the final page so the next sync resumes from it', async () => {
+    await setMeta('token', 'tok');
+    await setMeta('initial_upload_done', '1');
+
+    const fieldId = 'bbbb0000-0000-4000-8000-000000000001';
+    const finalCursor = { since: '2026-02-01T10:00:00.123456Z', since_id: fieldId };
+    const urls: string[] = [];
+    const { fetcher } = makeFetcher({
+      pull: (url) => {
+        urls.push(url.search);
+        if (!url.searchParams.get('since')) {
+          return jsonResponse({
+            server_time: SERVER_TIME,
+            changes: [
+              {
+                entity: 'fields',
+                id: fieldId,
+                created_at: T1,
+                updated_at: T1,
+                deleted_at: null,
+                name: 'single page',
+                gender: 'F',
+                position: 99,
+              },
+            ],
+            next_cursor: finalCursor,
+            has_more: false,
+          });
+        }
+        return jsonResponse({
+          server_time: SERVER_TIME,
+          changes: [],
+          next_cursor: null,
+          has_more: false,
+        });
+      },
+    });
+
+    await syncNow({ fetcher });
+
+    expect(JSON.parse((await getMeta('cursor')) ?? '{}')).toEqual(finalCursor);
+    expect((await db.fields.get(fieldId))?.name).toBe('single page');
+
+    // The next sync sends the saved cursor instead of starting over.
+    await syncNow({ fetcher });
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain('since=2026-02-01T10%3A00%3A00.123456Z');
+    expect(urls[1]).toContain(`since_id=${fieldId}`);
+  });
+
   it('handles a pulled soft delete and drops the matching draft', async () => {
     const customer = await createCustomer(customerInput(), T1);
     await setMeta('token', 'tok');
@@ -436,6 +487,37 @@ describe('pull', () => {
 
     expect((await db.customers.get(customer.id))?.deleted_at).toBe(T3);
     expect(await db.measurement_drafts.get(customer.id)).toBeUndefined();
+  });
+});
+
+describe('API base URL', () => {
+  it('uses VITE_API_BASE_URL for push and pull when no baseUrl override is given', async () => {
+    await createCustomer(customerInput(), T1);
+    await setMeta('token', 'tok');
+    await setMeta('initial_upload_done', '1');
+    vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com/root/');
+
+    const { fetcher, calls } = makeFetcher({});
+    const result = await syncNow({ fetcher, isOnline: () => true });
+
+    expect(result).toMatchObject({ ok: true });
+    const urls = calls.map((call) => call.url);
+    expect(urls).toContain('https://api.example.com/root/sync/push/');
+    expect(urls.some((url) => url.startsWith('https://api.example.com/root/sync/pull/'))).toBe(
+      true,
+    );
+    expect(urls.every((url) => !url.startsWith('/api'))).toBe(true);
+  });
+
+  it('falls back to /api when VITE_API_BASE_URL is empty', async () => {
+    await setMeta('token', 'tok');
+    await setMeta('initial_upload_done', '1');
+    vi.stubEnv('VITE_API_BASE_URL', '');
+
+    const { fetcher, calls } = makeFetcher({});
+    await syncNow({ fetcher, isOnline: () => true });
+
+    expect(calls.some((call) => call.url.startsWith('/api/sync/pull/'))).toBe(true);
   });
 });
 

@@ -92,7 +92,7 @@ def set_payload(
         "customer_id": customer_id,
         "taken_at": taken_at,
         "unit": unit,
-        "values": values or {FEMALE_BUST: 36.5},
+        "values": {FEMALE_BUST: 36.5} if values is None else values,
         "notes": notes,
         "created_at": created_at,
         "updated_at": updated_at,
