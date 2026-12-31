@@ -45,6 +45,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--username", help="Owner of the fields. Defaults to the first user.")
+        parser.add_argument(
+            "--skip-if-no-users",
+            action="store_true",
+            help="Exit quietly when no user exists yet (used by the Render build script).",
+        )
 
     def handle(self, *args, **options):
         User = get_user_model()
@@ -56,6 +61,12 @@ class Command(BaseCommand):
         else:
             user = User.objects.order_by("id").first()
             if user is None:
+                if options.get("skip_if_no_users"):
+                    self.stdout.write(
+                        "No users exist yet; skipping seed fields. "
+                        "Run create_designer to create the account and seed its fields."
+                    )
+                    return
                 raise CommandError(
                     "No users exist yet. Run create_designer first."
                 )

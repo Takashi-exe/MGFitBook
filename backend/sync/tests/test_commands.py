@@ -46,6 +46,13 @@ class SeedAndDesignerCommandTests(TestCase):
         with self.assertRaises(CommandError):
             call_command("seed_fields", stdout=io.StringIO())
 
+    def test_seed_skip_if_no_users_is_a_quiet_noop(self):
+        out = io.StringIO()
+        call_command("seed_fields", "--skip-if-no-users", stdout=out)
+
+        self.assertEqual(MeasurementField.objects.count(), 0)
+        self.assertIn("No users exist yet", out.getvalue())
+
     def test_create_designer_creates_account_and_seeds(self):
         call_command(
             "create_designer",

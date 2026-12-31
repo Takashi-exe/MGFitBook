@@ -7,6 +7,8 @@ secrets never live in this file.
 from pathlib import Path
 import os
 
+import dj_database_url
+
 from .env import env_bool, env_list, load_project_env
 
 load_project_env()
@@ -72,17 +74,40 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# Postgres via individual POSTGRES_* variables (Spec: Django + Postgres).
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("POSTGRES_DB", "mgfitbook"),
-        "USER": os.environ.get("POSTGRES_USER", "mgfitbook"),
-        "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
-        "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
-        "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+# Database: DATABASE_URL wins when set (Render/Neon, Neon CLI, or a Neon branch
+# on a laptop); otherwise the individual POSTGRES_* variables are used locally.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if DATABASE_URL:
+    DATABASES = {
+        "default": dj_database_url.parse(
+            DATABASE_URL,
+            # Neon's free compute suspends after 5 minutes idle; short-lived
+            # connections plus health checks replace connections Neon closed.
+            conn_max_age=int(os.environ.get("DB_CONN_MAX_AGE", "300")),
+            conn_health_checks=True,
+        )
     }
-}
+    # Neon's pooler (hostname ending in -pooler) is PgBouncer in transaction
+    # mode, which does not support Django's server-side cursors.
+    if "-pooler" in str(DATABASES["default"].get("HOST", "")):
+        DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("POSTGRES_DB", "mgfitbook"),
+            "USER": os.environ.get("POSTGRES_USER", "mgfitbook"),
+            "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
+            "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+            "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+        }
+    }
+
+# Neon requires TLS. A URL that already carries sslmode keeps it; otherwise
+# PGSSLMODE (e.g. PGSSLMODE=require on Render) supplies the default.
+PGSSLMODE = os.environ.get("PGSSLMODE", "").strip()
+if PGSSLMODE:
+    DATABASES["default"].setdefault("OPTIONS", {}).setdefault("sslmode", PGSSLMODE)
 
 # Tests can run against SQLite instead of Postgres when no database server is
 # available: set TEST_DATABASE_SQLITE=1. Normal runs and production must use
@@ -105,7 +130,7 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -134,6 +159,17 @@ CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS")
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
 # Token auth (no cookies) does not need CORS credentials.
 CORS_ALLOW_CREDENTIALS = False
+
+# Render sets RENDER_EXTERNAL_HOSTNAME (e.g. mg-fit-book.onrender.com) and
+# RENDER_EXTERNAL_URL (https://mg-fit-book.onrender.com). Trust both so the
+# service, health checks and Django admin work without extra config; custom
+# domains still go in DJANGO_ALLOWED_HOSTS / CSRF_TRUSTED_ORIGINS.
+RENDER_EXTERNAL_HOSTNAME = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if RENDER_EXTERNAL_HOSTNAME:
+    ALLOWED_HOSTS = list(dict.fromkeys(ALLOWED_HOSTS + [RENDER_EXTERNAL_HOSTNAME]))
+RENDER_EXTERNAL_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+if RENDER_EXTERNAL_URL:
+    CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(CSRF_TRUSTED_ORIGINS + [RENDER_EXTERNAL_URL]))
 
 if DEBUG:
     # Django's default DEBUG sites are useful during local development only.
